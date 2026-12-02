@@ -130,6 +130,83 @@ def resample_pair(context, pair, count):
     display.invalidate(pair.uid)
 
 
+# ------------------------------------------------------- mirror twins ---
+
+# A curve's mirrored twin is recognised by shape: both curves resampled to
+# TWIN_SAMPLES points, mean nearest-point distance both ways within
+# TWIN_SHAPE_TOL of the curve's extent plus TWIN_SIZE_TOL of the mesh size.
+TWIN_SAMPLES = 32
+TWIN_SHAPE_TOL = 0.05
+TWIN_SIZE_TOL = 0.005
+
+
+def size_local(obj):
+    """Largest dimension of ``obj`` in its own (local) units."""
+    scale = max(abs(s) for s in obj.matrix_world.to_scale()) or 1.0
+    return max(max(obj.dimensions) / scale, 1e-6)
+
+
+def mirror_twin(mw, pair, side):
+    """The pair whose ``side`` curve is the mirror image of ``pair``'s
+    across local X, or None.  It can be ``pair`` itself: a curve across the
+    centre (lip line) mirrors onto itself.
+
+    Twins aren't linked in the data (templates, Mirror, hand-drawn curves),
+    so they are recognised by shape, as the template guide does; direction,
+    start point and point count don't matter."""
+    import numpy as np
+
+    from . import sampling
+    obj = obj_for(mw, side)
+    mine = coords(pair, side)
+    if not mine or obj is None:
+        return None
+    n = TWIN_SAMPLES if len(mine) > 1 else 1
+    mirrored = sampling.resample(mine, n, pair.closed) * (-1.0, 1.0, 1.0)
+    extent = float(np.ptp(mirrored, axis=0).max()) if n > 1 else 0.0
+    tol = TWIN_SHAPE_TOL * extent + TWIN_SIZE_TOL * size_local(obj)
+    best = None
+    for other_pair in mw.pairs:
+        cos = coords(other_pair, side)
+        if not cos or (len(cos) > 1) != (n > 1):
+            continue
+        theirs = sampling.resample(cos, n, other_pair.closed)
+        d = np.linalg.norm(mirrored[:, None] - theirs[None], axis=2)
+        score = max(float(d.min(axis=1).mean()), float(d.min(axis=0).mean()))
+        if score <= tol and (best is None or score < best[0]):
+            best = (score, other_pair)
+    return None if best is None else best[1]
+
+
+def twin_of(mw, pair):
+    """The other pair mirroring ``pair`` across X (checked on the cage,
+    then the target), or None, also for a pair that is its own mirror."""
+    for side in SIDES:
+        twin = mirror_twin(mw, pair, side)
+        if twin is not None:
+            return None if twin.uid == pair.uid else twin
+    return None
+
+
+def mirror_samples(context, pair):
+    """With Mirror X on, give ``pair``'s mirrored twin the same point count
+    (respaced along its own shape).  Returns the twin it changed, or None."""
+    scene = pair.id_data
+    mw = getattr(scene, "mesh_wrap", None)
+    if _QUIET[0] or mw is None or not mw.symmetry or is_point_pair(pair):
+        return None
+    count = pair.samples
+    twin = twin_of(mw, pair)
+    if twin is None or is_point_pair(twin):
+        return None
+    if twin.samples == count and all(
+            len(points(twin, s)) in (0, count) for s in SIDES):
+        return None
+    set_samples_quietly(twin, count)
+    resample_pair(context, twin, count)
+    return twin
+
+
 def counts(mw):
     complete = sum(1 for p in mw.pairs if is_complete(p))
     return complete, len(mw.pairs) - complete

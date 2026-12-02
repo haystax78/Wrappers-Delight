@@ -93,7 +93,8 @@ curves drawn on both meshes. Result is stored in a `Wrapped` shape key.
   - `picking.py`, `scene_draw.py` (2D screen-space curves through the stored
     points, per-point raycast occlusion; geometry cached per view, GPU batches
     per half cached per view + style), `symmetry.py` (X=0 slice line, cached
-    batch, depth-biased), `hud.py` (2D),
+    batch, depth-biased; the Mirror X tolerance band at X=+-tol slices a
+    cached near-plane edge subset, so dense targets pay the full pass once), `hud.py` (2D),
     `paint.py`, `theme.py`.
 - `updater.py` — GitHub release check (background thread, once per session,
   pref `auto_update`, respects `bpy.app.online_access`) and in-place install

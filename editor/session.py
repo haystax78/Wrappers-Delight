@@ -19,15 +19,21 @@ import numpy as np
 from mathutils import Vector
 
 from .. import preferences
-from ..model import display, sampling
+from ..model import display, sampling, snapping
 from ..model import pairs as P
-from ..model.properties import RESULT_KEY, redraw_views
+from ..model.properties import (RESULT_KEY, SYM_TOL_MAX, SYM_TOL_MIN,
+                                redraw_views)
 from . import guide, hud, paint, picking, scene_draw, symmetry
 from . import theme as T
 from . import stage as stage_mod
 from .stage import Stage
 
 UNDO_LIMIT = 64
+
+# Mirror X: the point on a curve's mirrored twin (P.mirror_twin) that
+# follows an edited point lies within this share of the mesh size from the
+# edited point's mirror image.
+TWIN_POINT_TOL = 0.015
 
 # drawing
 CURVE_MIN = 3
@@ -105,6 +111,16 @@ def _sym_tol(mw, obj):
     return 0.0 if obj is None else max(obj.dimensions) * mw.symmetry_tolerance
 
 
+def _length_text(value):
+    """A world length in the scene's units ("7.6 mm")."""
+    try:
+        us = bpy.context.scene.unit_settings
+        return bpy.utils.units.to_string(
+            us.system, 'LENGTH', value * us.scale_length, precision=3)
+    except Exception:  # noqa: BLE001 - units are cosmetic here
+        return f"{value:.4g}"
+
+
 def _plane_side(x, tol):
     """-1 / 0 / +1 side of the X=0 plane (0 within the tolerance)."""
     return 1 if x > tol else (-1 if x < -tol else 0)
@@ -149,9 +165,7 @@ def _pin_centre_points(obj, hits, tol):
             h.local = inv @ w
 
 
-def _size_local(obj):
-    scale = max(abs(s) for s in obj.matrix_world.to_scale()) or 1.0
-    return max(max(obj.dimensions) / scale, 1e-6)
+_size_local = P.size_local
 
 
 class MESHWRAP_OT_editor(bpy.types.Operator):
@@ -188,6 +202,9 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         mw = self.mw
 
         self.state = 'IDLE'      # IDLE PRESS STROKE POINTS PREVIEW DRAG BUTTON
+        #                          SCRUB (dragging the Mirror X tolerance)
+        self.scrub = None        # (last mouse x, tolerance at press)
+        self.band_until = 0.0    # show the tolerance band until this time
         self.show_help = False
         self.hover_button = None
         self.hover = None        # (side, uid, index) control point
@@ -415,6 +432,9 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         rv3d = area.spaces.active.region_3d if area else None
         view = (side, region, rv3d, Vector(xy) if xy else None)
 
+        if self.state == 'SCRUB':
+            return self._scrub_event(event)
+
         if area is None and self.pt_drag is not None and \
                 event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
             self.pt_drag = None
@@ -436,13 +456,26 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
 
         # --- dock ---------------------------------------------------------
         if region is not None and self.state in ('IDLE', 'BUTTON'):
-            extra = self.dock_extra()
-            over = hud.dock_hit(region, view[3], extra)
+            groups = self.dock_groups()
+            over = hud.dock_hit(region, view[3], groups)
             if over != self.hover_button:
                 self.hover_button = over
                 self.stage.redraw()
+            if over == hud.SYM_TOL and self.state == 'IDLE':
+                step = 1.05 if event.shift else 1.25
+                if event.type in _WHEEL_UP and event.value == 'PRESS':
+                    self._set_tolerance(mw.symmetry_tolerance * step)
+                    return {'RUNNING_MODAL'}
+                if event.type in _WHEEL_DOWN and event.value == 'PRESS':
+                    self._set_tolerance(mw.symmetry_tolerance / step)
+                    return {'RUNNING_MODAL'}
+                if event.type == 'LEFTMOUSE' and event.value == 'PRESS':
+                    self.state = 'SCRUB'
+                    self.scrub = (event.mouse_x, mw.symmetry_tolerance)
+                    self.stage.redraw()
+                    return {'RUNNING_MODAL'}
             if event.type == 'LEFTMOUSE' and hud.over_ui(region, view[3],
-                                                          extra):
+                                                          groups):
                 if event.value == 'PRESS':
                     self.state = 'BUTTON'
                 elif event.value == 'RELEASE' and self.state == 'BUTTON':
@@ -644,6 +677,10 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         if self.show_help:
             return ""
         st = self.state
+        if st == 'SCRUB' or self.hover_button == hud.SYM_TOL:
+            return ("Mirror X centre tolerance: wheel or drag left / right  ·  "
+                    "Shift for finer steps  ·  points inside the band snap "
+                    "to the centre line")
         if self.tool == 'DRAW':
             if st == 'PRESS':
                 return "Click to place a point, or drag to draw freehand"
@@ -679,9 +716,49 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
 
     # ============================================================== dock ==
 
-    def dock_extra(self):
-        """Extra dock chips for the current state."""
-        return hud.GUIDE if self.guide_history else ()
+    def dock_groups(self):
+        """The dock's chip groups for the current state."""
+        return hud.dock_groups(
+            hud.GUIDE if self.guide_history else (),
+            hud.tolerance_label(self.mw) if self.mw.symmetry else None)
+
+    # ------------------------------------------------ Mirror X tolerance --
+
+    def show_band(self):
+        """Draw the centre-line tolerance band (while it is being set)?"""
+        return self.mw.symmetry and (
+            self.state == 'SCRUB' or self.hover_button == hud.SYM_TOL
+            or time.monotonic() < self.band_until)
+
+    def _set_tolerance(self, value):
+        mw = self.mw
+        mw.symmetry_tolerance = min(max(value, SYM_TOL_MIN), SYM_TOL_MAX)
+        self.band_until = time.monotonic() + 1.5
+        sizes = []
+        for s in P.SIDES:
+            obj = P.obj_for(mw, s)
+            if obj is not None:
+                sizes.append(f"{T.SIDE_LABEL[s].lower()} "
+                             f"{_length_text(_sym_tol(mw, obj))}")
+        self.say(f"Centre tolerance {hud.tolerance_label(mw)}"
+                 + "".join(f"  ·  {s}" for s in sizes))
+
+    def _scrub_event(self, event):
+        """Dragging the tolerance chip: left / right halves / doubles it
+        every 120 px (Shift: finer).  Esc or right-click restores it."""
+        last_x, start = self.scrub
+        if event.type == 'MOUSEMOVE':
+            per = paint.px(600.0 if event.shift else 120.0)
+            self._set_tolerance(self.mw.symmetry_tolerance
+                                * 2.0 ** ((event.mouse_x - last_x) / per))
+            self.scrub = (event.mouse_x, start)
+        elif event.type in {'ESC', 'RIGHTMOUSE'} and event.value == 'PRESS':
+            self._set_tolerance(start)
+            self.state = 'IDLE'
+        elif event.type == 'LEFTMOUSE' and event.value == 'RELEASE':
+            self.state = 'IDLE'
+            self.stage.redraw()
+        return {'RUNNING_MODAL'}
 
     def _button(self, context, ident, area=None):
         mw = self.mw
@@ -1423,10 +1500,16 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         pts = P.points(pair, side)
         if not 0 <= idx < len(pts):
             return
-        co = hit.local.copy()
-        centre, partners = partner if partner else (False, ())
+        # Mirror X: inside the tolerance band the point locks onto the
+        # centre plane (on the surface); outside it follows the cursor 1:1,
+        # and it locks again when it comes back into the band
+        _c, partners = partner if partner else (False, ())
+        centre = bool(partner) and abs(hit.world.x) <= _sym_tol(mw, obj)
         if centre:
-            co.x = 0.0
+            _snap_hit_to_plane(obj, self.depsgraph(), hit)
+            # a curve that is its own mirror keeps its other half in place
+            partners = [(u, j) for u, j in partners if u != uid]
+        co = hit.local.copy()
         pts[idx].co = co
         mirrored = None
         for p_uid, p_idx in partners:
@@ -1449,37 +1532,34 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         self.dirty = True
 
     def _mirror_partner(self, side, uid, idx):
-        """(on the centre line, [(uid, index)] of the points that follow the
+        """(on the centre line, [(uid, index)] of the point that follows the
         dragged one), or None without X symmetry.
 
-        Off the centre: the one point mirroring it across local X.  On the
-        centre line a point mirrors onto itself; there the followers are the
-        points of other curves sitting on the same spot (the end of its
-        mirrored twin), one per curve."""
+        Only the curve's mirrored twin follows: the twin's point nearest the
+        dragged point's mirror image.  On the centre line (the Mirror X
+        tolerance band) a point mirrors onto itself, so that is the end of
+        the twin sitting on the same spot; a curve that is its own twin has
+        nothing to carry there.  Other curves never move, however close."""
         mw = self.mw
         if not mw.symmetry:
             return None
         obj = P.obj_for(mw, side)
         pair = P.by_uid(mw, uid)
         co = np.array(P.points(pair, side)[idx].co)
-        tol = 0.015 * _size_local(obj)
-        centre = abs(co[0]) <= tol * 0.5
+        size = _size_local(obj)
+        centre = abs(co[0]) <= mw.symmetry_tolerance * size
+        twin = P.mirror_twin(mw, pair, side)
+        if twin is None or (centre and twin.uid == uid):
+            return centre, []
         want = co * np.array([-1.0, 1.0, 1.0])
-        best = {}
-        for other in mw.pairs:
-            if centre and other.uid == uid:
-                continue        # its own neighbours are not twins
-            for j, p in enumerate(P.points(other, side)):
-                if other.uid == uid and j == idx:
-                    continue
-                d = float(np.linalg.norm(np.array(p.co) - want))
-                if d <= tol and (other.uid not in best
-                                 or d < best[other.uid][0]):
-                    best[other.uid] = (d, j)
-        found = sorted((d, u, j) for u, (d, j) in best.items())
-        if not centre:
-            found = found[:1]
-        return centre, [(u, j) for _d, u, j in found]
+        best = None
+        for j, p in enumerate(P.points(twin, side)):
+            if twin.uid == uid and j == idx:
+                continue
+            d = float(np.linalg.norm(np.array(p.co) - want))
+            if d <= TWIN_POINT_TOL * size and (best is None or d < best[0]):
+                best = (d, j)
+        return centre, ([] if best is None else [(twin.uid, best[1])])
 
     def _insert_point(self, view, side, uid, seg):
         obj = P.obj_for(self.mw, side)
@@ -1488,31 +1568,75 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         pair = P.by_uid(self.mw, uid)
         if hit is None or pair is None:
             return
+        mw = self.mw
+        twin = P.mirror_twin(mw, pair, side) if mw.symmetry else None
         self.push_undo()
         cos = P.coords(pair, side)
         cos.insert(seg + 1, tuple(hit.local))
         P.set_coords(pair, side, cos)
+        msg = "Point inserted"
+        if twin is not None and self._insert_mirrored(side, pair, twin,
+                                                      hit.local):
+            msg += ("" if twin.uid == uid
+                    else f", and its mirror on '{twin.name}'")
+            self.changed(twin.uid)
         self.changed(uid)
-        self.say("Point inserted")
+        self.say(msg)
+
+    def _insert_mirrored(self, side, pair, twin, local):
+        """Insert ``local``'s mirror image into ``twin`` (on the surface, in
+        its nearest segment).  Nothing for a centre-line point on a curve
+        that is its own mirror.  True if a point was inserted."""
+        mw = self.mw
+        obj = P.obj_for(mw, side)
+        if twin.uid == pair.uid and \
+                abs(local[0]) <= mw.symmetry_tolerance * _size_local(obj):
+            return False
+        want = np.array(local, float) * (-1.0, 1.0, 1.0)
+        want = snapping.to_side(mw, side, self.depsgraph(), want[None])[0]
+        cos = P.coords(twin, side)
+        if len(cos) < 2:
+            return False
+        seg, _t, dist = sampling.nearest_segment(
+            np.asarray(cos, float), want, twin.closed and len(cos) > 2)
+        if dist > TWIN_POINT_TOL * _size_local(obj):
+            return False
+        cos.insert(seg + 1, tuple(map(float, want)))
+        P.set_coords(twin, side, cos)
+        return True
 
     def _delete_point(self, side, uid, idx):
         mw = self.mw
         pair = P.by_uid(mw, uid)
         if pair is None:
             return
+        # with Mirror X the matching point of the mirrored curve goes too
+        drop = {uid: [idx]}
+        partner = self._mirror_partner(side, uid, idx)
+        for tuid, j in (partner[1] if partner else ()):
+            drop.setdefault(tuid, []).append(j)
         self.push_undo()
-        cos = P.coords(pair, side)
-        del cos[idx]
-        if len(cos) < 2 and not P.is_point_pair(pair):
-            cos = []
-        P.set_coords(pair, side, cos)
-        if not pair.cage_points and not pair.target_points:
-            P.remove(mw, P.index_of_uid(mw, uid))
-            self.say("Pair deleted")
-        elif not cos:
-            self.say(f"{T.SIDE_LABEL[side].title()} half cleared")
+        msgs = []
+        for u, idxs in drop.items():
+            p = P.by_uid(mw, u)
+            name = p.name
+            cos = [c for k, c in enumerate(P.coords(p, side))
+                   if k not in idxs]
+            if len(cos) < 2 and not P.is_point_pair(p):
+                cos = []
+            P.set_coords(p, side, cos)
+            if not p.cage_points and not p.target_points:
+                P.remove(mw, P.index_of_uid(mw, u))
+                msgs.append(f"Pair '{name}' deleted")
+            elif not cos:
+                msgs.append(f"{T.SIDE_LABEL[side].title()} half of "
+                            f"'{name}' cleared")
+            elif u != uid:
+                msgs.append(f"Mirrored point on '{name}' deleted too")
+        if msgs:
+            self.say("  ·  ".join(msgs))
         self.hover = None
-        self.changed(uid)
+        self.changed()
 
     # ======================================================= shared keys ==
 
@@ -1643,7 +1767,9 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         pair.samples = max(2, min(256, pair.samples + delta))
         self.dirty = True
         display.invalidate(pair.uid)
-        self.say(f"{pair.name}: {pair.samples} samples")
+        twin = P.twin_of(self.mw, pair) if self.mw.symmetry else None
+        also = f" (and mirrored '{twin.name}')" if twin is not None else ""
+        self.say(f"{pair.name}: {pair.samples} samples{also}")
 
     def _focus_under_mouse(self, view):
         """Orbit the hovered view around the surface point under the mouse,
@@ -1680,10 +1806,12 @@ def _draw_view(op):
             return
         if op.mw.symmetry:
             dg = bpy.context.evaluated_depsgraph_get()
+            band = op.show_band()
             for s in op.view_sides(side):
                 obj = P.obj_for(op.mw, s)
                 if obj is not None:
-                    symmetry.draw(obj, obj.evaluated_get(dg).data)
+                    symmetry.draw(obj, obj.evaluated_get(dg).data,
+                                  _sym_tol(op.mw, obj) if band else 0.0)
         if op.tool != 'DRAW' or op.cursor is None or \
                 op.cursor[0] not in op.view_sides(side):
             return

@@ -15,7 +15,7 @@ Wrap a clean cage mesh onto any scan or sculpt by drawing matching curves on bot
 - **Pick the point count** before confirming: use the scroll wheel, the arrow keys, or type a number.
 - **Click a mesh border** to turn it into a curve.
 - **One curve ahead.** After drawing a curve on one mesh, you're asked for its match on the other before starting a new one. The view waiting for that match gets a blue border.
-- **Mirror X.** Strokes snap to the centre line and can't cross it. Finishing a curve on one side creates the mirrored pair automatically. A red line shows the centre on both meshes.
+- **Mirror X.** Strokes snap to the centre line and can't cross it. Finishing a curve on one side creates the mirrored pair automatically. A red line shows the centre on both meshes. **Tolerance** sets how close to the centre a point must be to snap onto it, as a percentage of each mesh's size. Set it in the sidebar next to Mirror X, or in the editor on the **± %** chip (scroll or drag left/right). While you adjust it, lighter lines show the band on both meshes. Editing a curve also edits its mirrored curve: moving, inserting or deleting a point, and changing the point count (in the editor or with **Samples** in the sidebar).
 - **Edit tool.** Slide points along the surface, Ctrl+click to insert a point, X to delete.
 - **View tools:**
   - Link Views, with sync in world space or per mesh
@@ -94,6 +94,13 @@ A collapsed **Texture Bake** panel at the bottom of the sidebar moves image text
 - Saved templates can be large, because the texture is packed into the template's `.blend` file.
 
 ## Changelog
+
+### 1.1.1
+
+- **Mirror X Tolerance.** How close to the centre line a point must be to snap onto it is now adjustable, as a percentage of each mesh's size. Set it in the sidebar next to the new **Mirror X** toggle, or in the editor on the **± %** chip next to Mirror X (scroll, or drag left/right; Shift for finer steps). While you adjust it, lighter lines show the band on both meshes.
+- **Centre points stay on the centre line.** Dragging a point with Mirror X on now locks it onto the centre line while the cursor is inside the band, and follows the cursor exactly outside it. Before, centre points slowly drifted off the surface and couldn't be pulled away from the centre.
+- **Only the mirrored curve follows.** Moving a point near the centre no longer drags the ends of other, unrelated curves that happen to be close by. Only the matching point on the curve's own mirror moves with it.
+- **Edits carry over to the mirrored curve.** With Mirror X on, deleting a point, Ctrl+clicking to insert one, and changing a curve's point count (in the editor, or with **Samples** in the sidebar) now do the same to its mirrored curve.
 
 ### 1.1
 

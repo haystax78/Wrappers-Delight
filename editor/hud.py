@@ -25,6 +25,8 @@ TOGGLES = (("toggle:xray", "X-Ray"), ("toggle:symmetry", "Mirror X"),
            ("toggle:view_world_sync", "World"), ("view:wire", "Wire"),
            ("view:texture", "Texture"))
 ACTIONS = (("help", "?"), ("finish", "Done"))
+SYM_TOL = "value:sym_tol"        # Mirror X tolerance chip (wheel / drag)
+_WIDEST = {SYM_TOL: "± 10.00%"}  # fixed width so the dock doesn't jump
 
 SHORTCUTS = (
     ("Draw", (
@@ -59,6 +61,7 @@ SHORTCUTS = (
         ("Alt + Z", "x-ray curves"),
         ("Wire / Texture", "per-view wireframe / textures"),
         ("L", "link views"),
+        ("Wheel / drag on ± %", "Mirror X centre tolerance"),
         ("Shift + L", "sync in world space / per mesh"),
         ("Ctrl + Z / Ctrl + Shift + Z", "undo / redo"),
         ("Esc / Enter", "close the editor"),
@@ -71,17 +74,29 @@ SHORTCUTS = (
 GUIDE = (("guide:back", "Back"),)
 
 
-def dock_layout(region, extra=()):
-    """[(id, label, (x0, y0, x1, y1))] for the dock in this region.
-    ``extra`` is a leading group shown only in some states (template
-    stepping: Back)."""
+def tolerance_label(mw):
+    return f"± {mw.symmetry_tolerance * 100.0:.2f}%"
+
+
+def dock_groups(extra=(), tolerance=None):
+    """Chip groups of the dock.  ``extra`` is a leading group shown only in
+    some states (template stepping: Back); ``tolerance`` is the Mirror X
+    tolerance label, shown after Mirror X while it is on."""
+    toggles = TOGGLES
+    if tolerance is not None:
+        k = [i for i, _l in TOGGLES].index("toggle:symmetry") + 1
+        toggles = TOGGLES[:k] + ((SYM_TOL, tolerance),) + TOGGLES[k:]
+    return ((tuple(extra),) if extra else ()) + (TOOLS, toggles, ACTIONS)
+
+
+def dock_layout(region, groups):
+    """[(id, label, (x0, y0, x1, y1))] for the dock in this region."""
     h = paint.px(T.DOCK_H)
     pad = paint.px(T.DOCK_PAD)
     gap = paint.px(T.CHIP_GAP)
     group_gap = paint.px(T.GROUP_GAP)
     chips = []
     x = 0.0
-    groups = ((tuple(extra),) if extra else ()) + (TOOLS, TOGGLES, ACTIONS)
     for gi, group in enumerate(groups):
         if gi:
             x += group_gap
@@ -90,6 +105,9 @@ def dock_layout(region, extra=()):
                 x += gap
             w = paint.text_size(label, T.TEXT_MD)[0] + paint.px(22.0)
             w = max(w, paint.px(34.0))
+            if ident in _WIDEST:
+                w = max(w, paint.text_size(_WIDEST[ident], T.TEXT_MD)[0]
+                        + paint.px(22.0))
             chips.append((ident, label, x, w))
             x += w
     total = x + 2 * pad
@@ -99,16 +117,16 @@ def dock_layout(region, extra=()):
             for ident, label, cx, w in chips]
 
 
-def dock_hit(region, xy, extra=()):
-    for ident, _label, (x0, y0, x1, y1) in dock_layout(region, extra):
+def dock_hit(region, xy, groups):
+    for ident, _label, (x0, y0, x1, y1) in dock_layout(region, groups):
         if x0 <= xy[0] <= x1 and y0 <= xy[1] <= y1:
             return ident
     return None
 
 
-def over_ui(region, xy, extra=()):
+def over_ui(region, xy, groups):
     """True when ``xy`` lies on the dock (clicks there aren't for the mesh)."""
-    items = dock_layout(region, extra)
+    items = dock_layout(region, groups)
     if not items:
         return False
     pad = paint.px(T.DOCK_PAD)
@@ -219,7 +237,7 @@ def _prompt(ed, region, side):
 
 
 def _dock(ed, region):
-    items = dock_layout(region, ed.dock_extra())
+    items = dock_layout(region, ed.dock_groups())
     if not items:
         return
     pad = paint.px(T.DOCK_PAD)
@@ -249,6 +267,10 @@ def _dock(ed, region):
         elif ident == "finish":
             bg = T.ON if hovered else T.CHIP
             fg = T.TEXT_DARK if hovered else T.TEXT
+        elif ident == SYM_TOL:
+            active = hovered or ed.state == 'SCRUB'
+            bg = T.CHIP_HOVER if active else T.CHIP
+            fg = T.TEXT
         elif ident == "guide:back":
             bg = T.CHIP_HOVER if hovered else T.CHIP
             fg = T.TEXT

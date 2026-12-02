@@ -178,6 +178,12 @@ class MESHWRAP_PT_pairs(_Panel, bpy.types.Panel):
         sub.active = mw.link_views
         sub.prop(mw, "view_world_sync", text="World Space", toggle=True,
                  icon='WORLD')
+        sym = layout.split(factor=0.38, align=True)
+        sym.prop(mw, "symmetry", text="Mirror X", toggle=True,
+                 icon='MOD_MIRROR')
+        sub = sym.row(align=True)
+        sub.active = mw.symmetry
+        sub.prop(mw, "symmetry_tolerance_pct", text="Tolerance")
 
         row = layout.row()
         row.template_list("MESHWRAP_UL_pairs", "", mw, "pairs", mw,

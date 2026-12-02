@@ -21,6 +21,11 @@ import bpy
 
 RESULT_KEY = "Wrapped"
 
+# Mirror X centre-line tolerance, as a fraction of the mesh size
+SYM_TOL_DEFAULT = 0.004
+SYM_TOL_MIN = 0.0005
+SYM_TOL_MAX = 0.1
+
 
 def redraw_views(_self=None, _context=None):
     """Property update hook: repaint every 3D viewport."""
@@ -62,6 +67,7 @@ def _pair_changed(self, context):
 def _samples_changed(self, context):
     from . import pairs
     pairs.resample_pair(context, self, self.samples)
+    pairs.mirror_samples(context, self)
     redraw_views()
 
 
@@ -96,7 +102,8 @@ class CurvePair(bpy.types.PropertyGroup):
     samples: bpy.props.IntProperty(
         name="Samples", default=8, min=2, max=256, update=_samples_changed,
         description="Number of points along this pair. Changing it "
-                    "resamples both curves evenly along their shape",
+                    "resamples both curves evenly along their shape (with "
+                    "Mirror X, the mirrored pair too)",
     )
     weight: bpy.props.FloatProperty(
         name="Influence", default=1.0, min=0.0, max=10.0, soft_max=4.0,
@@ -332,11 +339,22 @@ class WrapSettings(bpy.types.PropertyGroup):
                     "twin, and moving a point moves its mirror image too",
     )
     symmetry_tolerance: bpy.props.FloatProperty(
-        name="Symmetry Tolerance", default=0.004, min=0.0005, max=0.1,
-        subtype='FACTOR', precision=4,
+        name="Symmetry Tolerance", default=SYM_TOL_DEFAULT,
+        min=SYM_TOL_MIN, max=SYM_TOL_MAX,
+        subtype='FACTOR', precision=4, update=redraw_views,
         description="Distance from the X=0 plane, as a fraction of the mesh "
                     "size, within which points count as centre-line: they "
                     "are snapped onto the plane and are their own mirror",
+    )
+    symmetry_tolerance_pct: bpy.props.FloatProperty(
+        name="Centre Tolerance", subtype='PERCENTAGE', precision=2,
+        min=SYM_TOL_MIN * 100.0, max=SYM_TOL_MAX * 100.0, step=5,
+        get=lambda self: self.symmetry_tolerance * 100.0,
+        set=lambda self, v: setattr(self, "symmetry_tolerance", v / 100.0),
+        description="Mirror X: points within this distance of the X=0 "
+                    "plane (a percentage of each mesh's size) snap onto it "
+                    "and are their own mirror; dragging one moves the "
+                    "matching end of its mirrored curve too",
     )
     snap_vertices: bpy.props.BoolProperty(
         name="Snap to Vertices", default=False,
