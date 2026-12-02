@@ -1424,23 +1424,38 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         if not 0 <= idx < len(pts):
             return
         co = hit.local.copy()
-        if partner == 'CENTRE':
+        centre, partners = partner if partner else (False, ())
+        if centre:
             co.x = 0.0
         pts[idx].co = co
-        if partner not in (None, 'CENTRE'):
-            p_uid, p_idx = partner
+        mirrored = None
+        for p_uid, p_idx in partners:
             p_pair = P.by_uid(mw, p_uid)
-            if p_pair is not None:
-                mirrored = [(-co.x, co.y, co.z)]
-                snapped, _n = display.project_local(obj, self.depsgraph(),
-                                                    mirrored)
-                P.points(p_pair, side)[p_idx].co = snapped[0]
-                display.invalidate(p_uid)
+            if p_pair is None:
+                continue
+            p_pts = P.points(p_pair, side)
+            if not 0 <= p_idx < len(p_pts):
+                continue
+            if centre:
+                # the mirrored curve's end on the centre line: same spot
+                p_pts[p_idx].co = co
+            else:
+                if mirrored is None:
+                    mirrored, _n = display.project_local(
+                        obj, self.depsgraph(), [(-co.x, co.y, co.z)])
+                p_pts[p_idx].co = mirrored[0]
+            display.invalidate(p_uid)
         display.invalidate(uid)
         self.dirty = True
 
     def _mirror_partner(self, side, uid, idx):
-        """The point that mirrors the dragged one across local X, if any."""
+        """(on the centre line, [(uid, index)] of the points that follow the
+        dragged one), or None without X symmetry.
+
+        Off the centre: the one point mirroring it across local X.  On the
+        centre line a point mirrors onto itself; there the followers are the
+        points of other curves sitting on the same spot (the end of its
+        mirrored twin), one per curve."""
         mw = self.mw
         if not mw.symmetry:
             return None
@@ -1448,18 +1463,23 @@ class MESHWRAP_OT_editor(bpy.types.Operator):
         pair = P.by_uid(mw, uid)
         co = np.array(P.points(pair, side)[idx].co)
         tol = 0.015 * _size_local(obj)
-        if abs(co[0]) <= tol * 0.5:
-            return 'CENTRE'
+        centre = abs(co[0]) <= tol * 0.5
         want = co * np.array([-1.0, 1.0, 1.0])
-        best = None
+        best = {}
         for other in mw.pairs:
+            if centre and other.uid == uid:
+                continue        # its own neighbours are not twins
             for j, p in enumerate(P.points(other, side)):
                 if other.uid == uid and j == idx:
                     continue
                 d = float(np.linalg.norm(np.array(p.co) - want))
-                if d <= tol and (best is None or d < best[0]):
-                    best = (d, other.uid, j)
-        return None if best is None else (best[1], best[2])
+                if d <= tol and (other.uid not in best
+                                 or d < best[other.uid][0]):
+                    best[other.uid] = (d, j)
+        found = sorted((d, u, j) for u, (d, j) in best.items())
+        if not centre:
+            found = found[:1]
+        return centre, [(u, j) for _d, u, j in found]
 
     def _insert_point(self, view, side, uid, seg):
         obj = P.obj_for(self.mw, side)
