@@ -95,6 +95,13 @@ A collapsed **Texture Bake** panel at the bottom of the sidebar moves image text
 
 ## Changelog
 
+### 1.1
+
+- **Texture Bake.** A new panel moves image textures from one mesh's UV layout to the other's once the cage is wrapped. Outputs keep the source's file format, resolution, bit depth, channels and colour encoding, and PSD/PSB files are supported. See **Texture Bake** above.
+- **Resample mode, on the GPU.** Finds where every texel lands once and samples each image through that, instead of baking every image. With **Use GPU** (on by default) it runs on the graphics card: a test with two 4K images went from 106 seconds to under 2. If the GPU can't be used, it falls back to the CPU by itself.
+- **Normal Angle.** Texture Bake skips surfaces facing away from the one being baked, such as back faces or the back of the ear behind the head.
+- **Mirror X centre points.** In Edit mode, dragging a point on the centre line now also moves the end of its mirrored curve at the same spot.
+
 ### 1.0.1
 
 - **Undo and redo while drawing.** Ctrl+Z and Ctrl+Shift+Z (or Ctrl+Y) now work while you place points and in the point-count preview. They step through placed, moved and removed points, and from the preview back to placing points. Undoing the last point removes the stroke, and redo brings it back.
